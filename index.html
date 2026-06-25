@@ -173,6 +173,7 @@ body{font-family:'Inter','Segoe UI',Arial,sans-serif;background:var(--off);color
 @media(max-width:900px){.layout{grid-template-columns:1fr;}.rest-grid{grid-template-columns:1fr;}}
 @media print{.hdr,.sb,.tabs,.btn-bar,.eq-panel{display:none!important;}.layout{display:block;}.fix-out{display:block!important;}.col-block{page-break-inside:avoid;margin-bottom:28px;}body{background:#fff;}}
 </style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 </head>
 <body>
 
@@ -846,7 +847,8 @@ function renderFixture({resultado,alertas,fecha}){
       <div><h2 style="font-family:'Bebas Neue',sans-serif;font-size:21px;letter-spacing:1px;color:var(--navy)">FIXTURE — ${diaActual}</h2>
       <p style="font-size:11px;color:var(--g3);text-transform:capitalize">${fechaStr}</p></div>
       <div style="display:flex;gap:7px;flex-wrap:wrap">
-        <button class="btn btn-excel btn-sm" onclick="exportarExcel()">📊 Exportar Excel</button>
+        <button class="btn btn-excel btn-sm" onclick="exportarExcel()">📄 Exportar CSV</button>
+        <button class="btn btn-sm" style="background:linear-gradient(135deg,#1D6F42,#2E8B57);color:#fff;" onclick="exportarXLSX()">📊 Exportar Excel (.xlsx)</button>
         <button class="btn btn-print btn-sm" onclick="window.print()">🖨️ Imprimir</button>
       </div>
     </div>
@@ -997,6 +999,97 @@ function renderReglas(){
     {icon:'🚫',txt:'<b>Fiscal no puede ser rival:</b> El equipo que fiscaliza no puede ser ninguno de los que juegan ese partido.'},
   ];
   document.getElementById('restGrid').innerHTML=reglas.map(r=>`<div class="rest-item"><div class="rest-icon">${r.icon}</div><div class="rest-txt">${r.txt}</div></div>`).join('');
+}
+
+
+// ══ EXPORTAR XLSX REAL ══
+function exportarXLSX(){
+  if(!ultimoFixture){alert('Primero genera el fixture.');return;}
+  if(typeof XLSX==='undefined'){alert('La libreria Excel no cargo. Verifica tu conexion a internet.');return;}
+  const{resultado,alertas,fecha}=ultimoFixture;
+  const fechaStr=fecha?new Date(fecha+'T12:00:00').toLocaleDateString('es-BO',{weekday:'long',year:'numeric',month:'long',day:'numeric'}):diaActual;
+  const wb=XLSX.utils.book_new();
+  const ORDEN=['CANADA DEL CARMEN','ALEMANA','SAN SILVESTRE','CUMAVI','ALTO SAN PEDRO'];
+  const porCol={};
+  resultado.forEach(r=>{if(!porCol[r.col])porCol[r.col]=[];porCol[r.col].push(r);});
+  const colOrden=[...new Set([...ORDEN,...Object.keys(porCol)])].filter(c=>porCol[c]&&c!=='SIN ASIGNAR');
+
+  function aFisc(games){
+    const sorted=[...games].sort((a,b)=>a.hora.localeCompare(b.hora));
+    const fisc={};const usado=new Set();
+    sorted.forEach((g,i)=>{
+      if(g.estado!=='OK')return;
+      const vec=[];
+      if(i>0&&sorted[i-1].estado==='OK')vec.push(sorted[i-1]);
+      if(i<sorted.length-1&&sorted[i+1].estado==='OK')vec.push(sorted[i+1]);
+      const mismos=[clubKey(g.eA),clubKey(g.eB)];let f=null;
+      for(const v of vec){for(const eq of[v.eA,v.eB]){const ck=clubKey(eq);if(mismos.includes(ck))continue;if(usado.has(g.hora+'|'+ck))continue;f={nom:eq,cat:v.cat};usado.add(g.hora+'|'+ck);break;}if(f)break;}
+      fisc[g.hora+'|'+g.eA+'|'+g.eB]=f;
+    });return fisc;
+  }
+
+  function getVend(games,turno,fisc){
+    const isDom=diaActual==='DOMINGO';
+    const en=isDom?games.filter(g=>g.estado==='OK'&&getTurno(g.hora)===turno):games.filter(g=>g.estado==='OK');
+    const fu=new Set(Object.values(fisc).filter(Boolean).map(f=>clubKey(f.nom)));
+    for(const g of en){for(const eq of[g.eA,g.eB]){if(!fu.has(clubKey(eq)))return eq;}}
+    return en.length?en[0].eA:'';
+  }
+
+  const isDom=diaActual==='DOMINGO';
+  const TURNOS_DOM=['MANANA','TARDE','NOCHE'];
+
+  colOrden.forEach(col=>{
+    const games=porCol[col].filter(g=>g.estado==='OK').sort((a,b)=>a.hora.localeCompare(b.hora));
+    if(!games.length)return;
+    const fisc=aFisc(games);
+    const sheetName=col.replace(/[:\\\/?*[\]]/g,'').substring(0,28);
+    const aoa=[];
+
+    const TURNOS=isDom?TURNOS_DOM:['NOCHE'];
+    TURNOS.forEach(turno=>{
+      const tGames=isDom?games.filter(g=>getTurno(g.hora)===turno):games;
+      if(!tGames.length)return;
+      const vend=getVend(games,turno,fisc);
+      const turnoLabel=isDom?(turno==='MANANA'?'MANANA':turno):('NOCHE');
+
+      aoa.push(['LIGA DE MAXI BASQUET SANTA CRUZ','','','','',turnoLabel]);
+      aoa.push(['CAMPEONATO APERTURA 2026','','','','','']);
+      aoa.push(['COLISEO '+col,'','','','FISCALIA','VTAS. ENTRADAS']);
+      aoa.push([diaActual+' '+fechaStr,'','','','FISCALIA','VTAS. ENTRADAS']);
+      aoa.push(['HORA','"A" CLARO','CATEGORIA','"B" OSCURO','','']);
+
+      let firstVend=true;
+      tGames.forEach(g=>{
+        const fk=g.hora+'|'+g.eA+'|'+g.eB;
+        const fi=fisc[fk];
+        const fiscStr=fi?fi.nom+' ('+fi.cat+')':'';
+        const vtaStr=firstVend?vend:'';
+        aoa.push([g.hora,g.eA,g.cat,g.eB,fiscStr,vtaStr]);
+        aoa.push(['','','','','','']); // fila vacia
+        firstVend=false;
+      });
+      aoa.push(['']); // espacio entre turnos
+    });
+
+    const ws=XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols']=[{wch:9},{wch:24},{wch:9},{wch:24},{wch:26},{wch:20}];
+    XLSX.utils.book_append_sheet(wb,ws,sheetName);
+  });
+
+  // Hoja RESUMEN
+  const resData=[['FIXTURE COMPLETO - '+diaActual],
+    [fechaStr],[''],
+    ['COLISEO','HORA','FIN','CAT','EQUIPO A','EQUIPO B','GENERO','ESTADO']
+  ];
+  resultado.forEach(r=>{
+    resData.push([r.col,r.hora,r.horaFin,r.cat,r.eA,r.eB,r.damas?'DAMAS':'VARONES',r.estado]);
+  });
+  const wsRes=XLSX.utils.aoa_to_sheet(resData);
+  wsRes['!cols']=[{wch:22},{wch:8},{wch:8},{wch:8},{wch:24},{wch:24},{wch:10},{wch:12}];
+  XLSX.utils.book_append_sheet(wb,wsRes,'RESUMEN');
+
+  XLSX.writeFile(wb,'fixture_'+diaActual+'_'+(fecha||'').replace(/-/g,'')+'.xlsx');
 }
 
 init();
